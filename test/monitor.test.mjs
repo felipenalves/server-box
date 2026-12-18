@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   collectBattery,
+  collectDigestStatus,
   collectServices,
   deriveHealth,
   formatCronSchedule,
@@ -13,6 +17,77 @@ import {
   parseUptimeOutput,
   summarizeHistory,
 } from "../monitor.js";
+
+test("lê o status do Newsdigest ativo e usa run_finished como última execução", () => {
+  const newsDir = mkdtempSync(join(tmpdir(), "sb-monitor-digest-"));
+  const legacyDir = mkdtempSync(join(tmpdir(), "sb-monitor-legacy-"));
+  writeFileSync(join(newsDir, "state.json"), JSON.stringify({
+    lastRun: "valor que não é data",
+    lastCollectedAt: "2026-10-22T15:20:00.000Z",
+    sent: { a: "2026-10-22T15:20:00.000Z", b: "2026-10-22T15:20:00.000Z" },
+  }));
+  writeFileSync(join(newsDir, "digest.log"), [
+    { ts: "2026-10-22T15:20:01.000Z", runId: "run-1", event: "run_started" },
+    { ts: "2026-10-22T15:20:08.000Z", runId: "run-1", event: "run_finished", status: "enviado", count: 2 },
+    { ts: "2026-10-22T15:21:00.000Z", runId: "run-2", event: "run_failed", errorMessage: "falha no processo" },
+  ].map(JSON.stringify).join("\n"));
+  writeFileSync(join(legacyDir, "state.json"), JSON.stringify({ last_run: "2026-10-20T10:00:00.000Z", sent: { old: true } }));
+
+  assert.deepEqual(collectDigestStatus({ newsDir, legacyNewsDir: legacyDir }), {
+    available: true,
+    last_run: "2026-10-22T15:20:08.000Z",
+    sent: 2,
+    log: "ERRO: falha no processo",
+  });
+});
+
+test("usa os arquivos legados se o diretório ativo ainda não existe", () => {
+  const newsDir = mkdtempSync(join(tmpdir(), "sb-monitor-empty-"));
+  const legacyDir = mkdtempSync(join(tmpdir(), "sb-monitor-legacy-"));
+  const lastRun = "2026-10-20T10:00:00.000Z";
+  const log = `[${lastRun}] enviado digest com 1 itens`;
+  writeFileSync(join(legacyDir, "state.json"), JSON.stringify({ last_run: lastRun, sent: { old: true } }));
+  writeFileSync(join(legacyDir, "digest.log"), log);
+
+  assert.deepEqual(collectDigestStatus({ newsDir, legacyNewsDir: legacyDir }), {
+    available: true,
+    last_run: lastRun,
+    sent: 1,
+    log,
+  });
+});
+
+test("usa lastRun do estado só como fallback ISO sem run_finished", () => {
+  const newsDir = mkdtempSync(join(tmpdir(), "sb-monitor-fallback-"));
+  const lastRun = "2026-10-22T15:30:00.000Z";
+  writeFileSync(join(newsDir, "state.json"), JSON.stringify({ lastRun, pendingDeliveries: {} }));
+  writeFileSync(join(newsDir, "digest.log"), JSON.stringify({
+    ts: "2026-10-22T15:29:00.000Z", runId: "run-1", event: "run_started",
+  }));
+
+  assert.equal(collectDigestStatus({ newsDir }).last_run, lastRun);
+
+  writeFileSync(join(newsDir, "state.json"), JSON.stringify({ lastRun: "invalido", pendingDeliveries: {} }));
+  assert.equal(collectDigestStatus({ newsDir }).last_run, null);
+});
+
+test("tentativa ja-executando aparece no log sem renovar a execução concluída", () => {
+  const newsDir = mkdtempSync(join(tmpdir(), "sb-monitor-lock-"));
+  const finishedAt = "2026-10-20T10:00:00.000Z";
+  const lockAt = "2026-10-22T15:30:00.000Z";
+  writeFileSync(join(newsDir, "state.json"), JSON.stringify({ lastRun: finishedAt, pendingDeliveries: {} }));
+  writeFileSync(join(newsDir, "digest.log"), [
+    { ts: finishedAt, runId: "run-1", event: "run_finished", status: "enviado", count: 1 },
+    { ts: lockAt, runId: "run-2", event: "run_finished", status: "ja-executando", count: 0 },
+  ].map(JSON.stringify).join("\n"));
+
+  assert.deepEqual(collectDigestStatus({ newsDir }), {
+    available: true,
+    last_run: finishedAt,
+    sent: 0,
+    log: "nada enviado (rodada já em execução)",
+  });
+});
 
 test("identifica um Galaxy A10s a partir do getprop do Android", () => {
   const device = parseGetpropOutput([
@@ -103,6 +178,15 @@ test("não publica Newsdigest quando não há digest configurado", () => {
     scheduler: { state: "idle", pid: null },
     jobs: [],
   }, null);
+
+  assert.deepEqual(services.map(service => service.id), ["server-box", "crond"]);
+});
+
+test("não trata um status de digest indisponível como configuração ativa", () => {
+  const services = collectServices("123 node server.js", {
+    scheduler: { state: "idle", pid: null },
+    jobs: [],
+  }, { available: false, last_run: null, sent: 0, log: null });
 
   assert.deepEqual(services.map(service => service.id), ["server-box", "crond"]);
 });

@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { collectDigestStatus } from "./digest-stats.mjs";
+
+export { collectDigestStatus };
 
 /**
  * Monitor de saúde do host Android (o Mac nunca roda serviço em background).
@@ -14,7 +16,6 @@ const HISTORY_WINDOW_MS = 90_000;
 const HISTORY_MAX = 90;
 const HISTORY_KEYS = ["j5.bat", "j5.ram"];
 const DIGEST_STALE_MS = 12 * 60 * 60 * 1000;
-const NEWS_DIR = join(homedir(), "newsdigest");
 
 function readFile(path) {
   try { return readFileSync(path, "utf8"); } catch { return null; }
@@ -395,20 +396,7 @@ function collectHost() {
 
   try { out.bat = collectBattery(); } catch {}
 
-  try {
-    const stateRaw = readFile(join(NEWS_DIR, "state.json"));
-    const logRaw = readFile(join(NEWS_DIR, "digest.log"));
-    const state = stateRaw ? JSON.parse(stateRaw) : null;
-    const lines = (logRaw || "").trim().split("\n").filter(Boolean);
-    if (stateRaw !== null || logRaw !== null) {
-      out.digest = {
-        available: true,
-        last_run: state?.last_run || null,
-        sent: state?.sent ? Object.keys(state.sent).length : 0,
-        log: lines.length ? lines[lines.length - 1] : null,
-      };
-    }
-  } catch {}
+  try { out.digest = collectDigestStatus(); } catch {}
 
   return out;
 }
@@ -464,7 +452,7 @@ function collectCron(processes, digest, now) {
 
 export function collectServices(processes, cron, digest = null) {
   const digestProcess = processInfo(processes, /(?:node\s+.*digest\.mjs|\bdigest\.mjs\b)/i);
-  const digestConfigured = Boolean(digest)
+  const digestConfigured = Boolean(digest && digest.available !== false)
     || digestProcess.running === true
     || cron?.jobs?.some(job => job.kind === "newsdigest");
   const services = [

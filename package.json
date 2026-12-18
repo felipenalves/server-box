@@ -6,5 +6,9 @@
   "scripts": {
     "start": "node server.js"
   },
-  "description": "Painel de status para servidor caseiro em Android (Termux) — zero deps, Node puro."
+  "description": "Painel de status para servidor caseiro em Android (Termux) — zero deps, Node puro.",
+  "portless": {
+    "name": "serverbox",
+    "script": "start"
+  }
 }
